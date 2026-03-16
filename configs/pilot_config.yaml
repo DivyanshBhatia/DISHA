@@ -1,0 +1,85 @@
+# ════════════════════════════════════════════════════════════
+# DISHA: Difficulty-Informed Sensitivity-aware Hierarchical Adaptive Prompt Routing
+# Pilot Test Configuration
+# ════════════════════════════════════════════════════════════
+
+# ── Data Paths ──
+data:
+  # Path to your Concept-kNN output: a JSON/JSONL file where each record has:
+  #   - "prompt": user query text
+  #   - "response": LLM response text
+  #   - "concepts": list of extracted concepts (e.g., ["flask-web-framework", "http-500-error"])
+  #   - "cluster_id": cluster assignment from Leiden (fine-grained level)
+  #   - "cluster_label": human-readable cluster label (optional)
+  # If your data format differs, modify src/data_loader.py accordingly.
+  conversation_file: "data/sharegpt_with_concepts.jsonl"
+  
+  # Optional: precomputed concept vectors (sparse matrix + vocabulary)
+  concept_vectors_file: null  # "data/concept_vectors.npz"
+  concept_vocab_file: null    # "data/concept_vocab.json"
+  
+  # Optional: precomputed cluster centroids
+  cluster_centroids_file: null  # "data/cluster_centroids.npz"
+
+# ── Pilot Test Parameters ──
+pilot:
+  num_clusters: 10          # Number of clusters to sample for pilot
+  queries_per_cluster: 50   # Queries to sample per cluster
+  min_cluster_size: 80      # Minimum cluster size to consider (need enough queries)
+  
+  # Cluster selection strategy: "diverse" | "random" | "manual"
+  # "diverse" = pick clusters spanning different concept domains
+  # "random" = random sample
+  # "manual" = specify cluster IDs below
+  cluster_selection: "diverse"
+  manual_cluster_ids: []    # Only used if cluster_selection = "manual"
+
+# ── LLM Configuration ──
+llm:
+  model: "gpt-4o"                    # Model for generation
+  judge_model: "gpt-4o"              # Model for LLM-as-judge evaluation
+  api_key_env: "OPENAI_API_KEY"      # Environment variable name for API key
+  base_url: null                     # Custom base URL (for Azure, etc.)
+  
+  max_concurrent: 10                 # Concurrent API requests
+  requests_per_minute: 60            # Rate limit
+  max_retries: 3                     # Retries on failure
+  retry_delay: 5                     # Seconds between retries
+  
+  temperature: 0.7                   # Generation temperature
+  max_tokens: 1024                   # Max tokens per response
+  
+  judge_temperature: 0.0             # Judge should be deterministic
+  judge_max_tokens: 512              # Judge response length
+
+# ── Evaluation Configuration ──
+evaluation:
+  # SBERT model for semantic similarity
+  sbert_model: "all-MiniLM-L6-v2"
+  
+  # Behavioral features to extract from responses
+  behavioral_features:
+    - response_length          # Token count
+    - code_block_ratio         # Fraction of response that's code
+    - list_structure_ratio     # Fraction using bullet/numbered lists
+    - hedge_word_ratio         # Hedging language frequency
+    - question_ratio           # Questions in response
+    - sentence_count           # Number of sentences
+  
+  # PSS (Prompt Sensitivity Score) weights
+  pss_weights:
+    quality_variance: 0.4      # Weight for LLM-judge score variance
+    semantic_variance: 0.3     # Weight for SBERT embedding variance
+    behavioral_variance: 0.3   # Weight for behavioral feature variance
+
+# ── Output Configuration ──
+output:
+  dir: "outputs"
+  responses_file: "pilot_responses.jsonl"
+  evaluations_file: "pilot_evaluations.jsonl"
+  pss_file: "pilot_pss_scores.csv"
+  report_file: "pilot_report.pdf"
+  figures_dir: "outputs/figures"
+
+# ── Reproducibility ──
+seed: 42
