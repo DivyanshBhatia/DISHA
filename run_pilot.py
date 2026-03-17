@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from __future__ import annotations
 """
 run_pilot.py — DISHA (दिशा) Pilot Test Orchestrator
 
@@ -179,6 +180,7 @@ def run_pilot(args):
     if num_errors > 0:
         logger.warning(f"Found {num_errors} error responses ({num_errors/len(responses_df)*100:.1f}%)")
     responses_clean = responses_df[~error_mask].copy()
+    responses_clean = responses_clean.reset_index(drop=True)
 
     # ───────────────────────────────────────────
     # STEP 3: Evaluation

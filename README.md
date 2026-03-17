@@ -16,45 +16,71 @@ This pilot runs 10 concept clusters × 50 queries × 15 prompts = **7,500 LLM ge
 pip install -r requirements.txt
 ```
 
-### 2. Set your API key
+### 2. Prepare data from your Concept-kNN outputs
+
+```bash
+# Copy prepare_disha_data.py to your Concept-kNN project directory
+cp prepare_disha_data.py /path/to/concept-knn/
+
+# Run inside Concept-kNN directory
+cd /path/to/concept-knn/
+
+# First, inspect your files to check format
+python prepare_disha_data.py --inspect
+
+# Then convert (ShareGPT)
+python prepare_disha_data.py \
+    --features train_20260204_2347_features_v5.json \
+    --cascade cascade_sharegpt.json \
+    --profiles cluster_profiles.json \
+    --output /path/to/disha_pilot/data/sharegpt_with_concepts.jsonl
+
+# Or LMSYS
+python prepare_disha_data.py \
+    --features train_lmsys_features_v4_cleaned.json \
+    --cascade cascade_lmsys.json \
+    --profiles cluster_profiles_lmsys.json \
+    --output /path/to/disha_pilot/data/lmsys_with_concepts.jsonl
+```
+
+### 3. Set your API key
 
 ```bash
 export OPENAI_API_KEY="sk-..."
 ```
 
-### 3. Test the pipeline (no API calls, synthetic data)
+### 4. Test the pipeline (no API calls, synthetic data)
 
 ```bash
+cd disha_pilot
 python run_pilot.py --config configs/pilot_config.yaml --synthetic --skip-generation --skip-judge
 ```
 
-This generates synthetic data, synthetic responses, and synthetic judge scores to verify the full analysis pipeline works end-to-end.
+### 5. Run the real pilot
 
-### 4. Run the real pilot
-
-**Option A:** Using your Concept-kNN data:
 ```bash
-# Edit configs/pilot_config.yaml to point to your data file
-# Then:
 python run_pilot.py --config configs/pilot_config.yaml
 ```
 
-**Option B:** Generate synthetic data first, then run real LLM calls on it:
-```bash
-python run_pilot.py --generate-synthetic --output data/synthetic.jsonl
-python run_pilot.py --config configs/pilot_config.yaml --synthetic
-```
-
-### 5. Resume an interrupted run
+### 6. Resume an interrupted run
 
 Checkpoints are saved automatically. Just re-run the same command:
 ```bash
 python run_pilot.py --config configs/pilot_config.yaml
 ```
 
-## Data Format
+## Your Concept-kNN Files → DISHA
 
-Your Concept-kNN output should be a JSONL file where each line has:
+| Your File | Contains | Used By DISHA |
+|-----------|----------|---------------|
+| `train_*_features_v5.json` | Conversations + extracted concepts | Queries & concept vectors |
+| `cascade_sharegpt.json` | Hierarchical cluster assignments | Cluster IDs (coarse/mid/fine) |
+| `cluster_profiles.json` | Cluster metadata & top concepts | Cluster labels & diversity selection |
+| `train_lmsys_features_v4_cleaned.json` | LMSYS conversations + concepts | Alternative dataset |
+| `cascade_lmsys.json` | LMSYS cluster assignments | Alternative cluster IDs |
+| `cluster_profiles_lmsys.json` | LMSYS cluster metadata | Alternative profiles |
+
+The `prepare_disha_data.py` script auto-detects these files and converts them to DISHA's JSONL format:
 
 ```json
 {
@@ -62,7 +88,10 @@ Your Concept-kNN output should be a JSONL file where each line has:
   "response": "You can set MAX_CONTENT_LENGTH...",
   "concepts": ["flask-web-framework", "file-upload-limit", "server-configuration"],
   "cluster_id": 472,
-  "cluster_label": "Python Web Config"
+  "cluster_label": "Python Web Config",
+  "coarse_cluster": 5,
+  "mid_cluster": 47,
+  "fine_cluster": 472
 }
 ```
 
@@ -123,17 +152,18 @@ After the pilot, check `outputs/pilot_summary.json`:
 
 ```
 disha_pilot/
+├── prepare_disha_data.py      # ← Run this first in your Concept-kNN dir
 ├── configs/
-│   └── pilot_config.yaml     # All configuration
+│   └── pilot_config.yaml      # All configuration
 ├── prompts/
-│   └── templates.json         # 15 prompt templates
+│   └── templates.json          # 15 prompt templates
 ├── src/
-│   ├── data_loader.py         # Data loading + cluster selection
-│   ├── prompt_runner.py       # Async API calls + rate limiting
-│   ├── evaluator.py           # Quality scoring + embeddings
-│   ├── sensitivity.py         # PSS computation + Moran's I
-│   └── visualizer.py          # All visualizations
-├── run_pilot.py               # Main orchestrator
+│   ├── data_loader.py          # Data loading + cluster selection
+│   ├── prompt_runner.py        # Async API calls + rate limiting
+│   ├── evaluator.py            # Quality scoring + embeddings
+│   ├── sensitivity.py          # PSS computation + Moran's I
+│   └── visualizer.py           # All visualizations
+├── run_pilot.py                # Main orchestrator
 ├── requirements.txt
 └── README.md
 ```

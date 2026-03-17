@@ -1,3 +1,4 @@
+from __future__ import annotations
 """
 data_loader.py — Load conversation data and select diverse clusters for DISHA pilot.
 """

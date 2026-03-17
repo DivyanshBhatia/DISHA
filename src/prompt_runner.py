@@ -1,3 +1,4 @@
+from __future__ import annotations
 """
 prompt_runner.py — Async LLM generation for DISHA pilot test.
 
@@ -36,6 +37,10 @@ PRICING = {
     "gpt-4o":       (2.50, 10.00),
     "gpt-4o-mini":  (0.15, 0.60),
     "gpt-4-turbo":  (10.00, 30.00),
+    # Together API / Llama models
+    "meta-llama/Llama-3.3-70B-Instruct-Turbo": (0.88, 0.88),
+    "meta-llama/Llama-3.1-8B-Instruct-Turbo":  (0.18, 0.18),
+    "meta-llama/Llama-3.1-70B-Instruct-Turbo": (0.88, 0.88),
 }
 
 
@@ -76,11 +81,12 @@ class RateLimiter:
     def __init__(self, requests_per_minute: int = 60):
         self.rpm = requests_per_minute
         self.interval = 60.0 / requests_per_minute
-        self.semaphore = asyncio.Semaphore(requests_per_minute)
         self._last_request = 0.0
-        self._lock = asyncio.Lock()
+        self._lock = None  # Created lazily inside event loop
 
     async def acquire(self):
+        if self._lock is None:
+            self._lock = asyncio.Lock()
         async with self._lock:
             now = time.monotonic()
             elapsed = now - self._last_request
@@ -145,13 +151,19 @@ class PromptRunner:
         self.client = AsyncOpenAI(**client_kwargs)
         self.templates = templates
         self.rate_limiter = RateLimiter(self.rpm)
-        self.semaphore = asyncio.Semaphore(self.max_concurrent)
+        self._semaphore = None  # Created lazily inside event loop
 
         # Stats
         self.total_input_tokens = 0
         self.total_output_tokens = 0
         self.total_calls = 0
         self.errors = 0
+
+    @property
+    def semaphore(self):
+        if self._semaphore is None:
+            self._semaphore = asyncio.Semaphore(self.max_concurrent)
+        return self._semaphore
 
     async def _call_llm(
         self,

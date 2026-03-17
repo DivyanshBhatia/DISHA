@@ -1,3 +1,4 @@
+from __future__ import annotations
 """
 sensitivity.py — Prompt Sensitivity Score (PSS) computation and spatial analysis for DISHA.
 

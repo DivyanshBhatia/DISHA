@@ -23,6 +23,17 @@ from tqdm import tqdm
 
 logger = logging.getLogger(__name__)
 
+# ── Cost Estimation ──
+PRICING = {
+    # Per 1M tokens (input, output)
+    "gpt-4o":       (2.50, 10.00),
+    "gpt-4o-mini":  (0.15, 0.60),
+    "gpt-4-turbo":  (10.00, 30.00),
+    "meta-llama/Llama-3.3-70B-Instruct-Turbo": (0.88, 0.88),
+    "meta-llama/Llama-3.1-8B-Instruct-Turbo":  (0.18, 0.18),
+    "meta-llama/Llama-3.1-70B-Instruct-Turbo": (0.88, 0.88),
+}
+
 
 # ═══════════════════════════════════════════════════
 # 1. Behavioral Feature Extraction (No API needed)
@@ -218,7 +229,14 @@ class JudgeEvaluator:
 
     def __init__(self, config: dict):
         llm_cfg = config["llm"]
-        api_key = os.environ.get(llm_cfg.get("api_key_env", "OPENAI_API_KEY"))
+
+        # Judge uses separate API credentials (may differ from generation model)
+        judge_api_key_env = llm_cfg.get("judge_api_key_env", llm_cfg.get("api_key_env", "OPENAI_API_KEY"))
+        api_key = os.environ.get(judge_api_key_env)
+        if not api_key:
+            # Fallback: try OPENAI_API_KEY directly
+            api_key = os.environ.get("OPENAI_API_KEY")
+
         self.model = llm_cfg.get("judge_model", "gpt-4o")
         self.temperature = llm_cfg.get("judge_temperature", 0.0)
         self.max_tokens = llm_cfg.get("judge_max_tokens", 512)
@@ -226,10 +244,18 @@ class JudgeEvaluator:
         self.rpm = llm_cfg.get("requests_per_minute", 60)
 
         client_kwargs = {"api_key": api_key}
-        if llm_cfg.get("base_url"):
-            client_kwargs["base_url"] = llm_cfg["base_url"]
+        judge_base_url = llm_cfg.get("judge_base_url")
+        if judge_base_url:
+            client_kwargs["base_url"] = judge_base_url
+        # NOTE: do NOT use the generation base_url (e.g., Together) for judging
         self.client = AsyncOpenAI(**client_kwargs)
-        self.semaphore = asyncio.Semaphore(self.max_concurrent)
+        self._semaphore = None  # Created lazily inside event loop
+
+    @property
+    def semaphore(self):
+        if self._semaphore is None:
+            self._semaphore = asyncio.Semaphore(self.max_concurrent)
+        return self._semaphore
 
     async def _judge_single(self, user_query: str, response_text: str) -> dict:
         """Judge a single response."""

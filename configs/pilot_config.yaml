@@ -5,13 +5,16 @@
 
 # ── Data Paths ──
 data:
-  # Path to your Concept-kNN output: a JSON/JSONL file where each record has:
-  #   - "prompt": user query text
-  #   - "response": LLM response text
-  #   - "concepts": list of extracted concepts (e.g., ["flask-web-framework", "http-500-error"])
-  #   - "cluster_id": cluster assignment from Leiden (fine-grained level)
-  #   - "cluster_label": human-readable cluster label (optional)
-  # If your data format differs, modify src/data_loader.py accordingly.
+  # STEP 1: Run prepare_disha_data.py in your Concept-kNN directory first!
+  #   python prepare_disha_data.py \
+  #     --features train_20260204_2347_features_v5.json \
+  #     --cascade cascade_sharegpt.json \
+  #     --profiles cluster_profiles.json \
+  #     --output disha_pilot/data/sharegpt_with_concepts.jsonl
+  #
+  # This produces a JSONL file where each record has:
+  #   - "prompt", "response", "concepts", "cluster_id", "cluster_label"
+  #   - "coarse_cluster", "mid_cluster", "fine_cluster" (hierarchical)
   conversation_file: "data/sharegpt_with_concepts.jsonl"
   
   # Optional: precomputed concept vectors (sparse matrix + vocabulary)
