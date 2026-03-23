@@ -1,71 +1,31 @@
-# ════════════════════════════════════════════════════════════
-# DISHA v2: Full-Scale Mismatch Avoidance Experiment
-# 50 clusters x 100 queries x 15 prompts = 75,000 generations
-# Estimated cost: ~$40 (Llama-3.3-70B gen) + ~$3 (GPT-4o-mini judge) = ~$43
-# ════════════════════════════════════════════════════════════
+# DISHA Full Experiment Configuration
+# ShareGPT dataset, Llama-3.3-70B, 51 clusters
 
-# ── Data ──
+llm:
+  model: "meta-llama/Llama-3.3-70B-Instruct-Turbo"
+  base_url: "https://api.together.xyz/v1"
+  api_key_env: "TOGETHER_API_KEY"
+  judge_model: "gpt-4o"
+  judge_api_key_env: "OPENAI_API_KEY"
+  temperature: 0.7
+  max_tokens: 1024
+  max_concurrent: 20
+  requests_per_minute: 60
+  max_retries: 3
+
 data:
   conversation_file: "data/sharegpt_with_concepts.jsonl"
 
-# ── Experiment Parameters ──
 pilot:
   num_clusters: 50
-  queries_per_cluster: 100       # 100 queries: 80 for profiling, 20 held-out for testing
-  min_cluster_size: 120          # Need 100 sample + buffer
-  cluster_selection: "diverse"
-  manual_cluster_ids: []
+  queries_per_cluster: 100
+  min_cluster_size: 120
 
-# ── LLM ──
-llm:
-  # Main generation: Llama-3.3-70B via Together API (open-source, reproducible)
-  model: "meta-llama/Llama-3.3-70B-Instruct-Turbo"
-  base_url: "https://api.together.xyz/v1"      # Together uses OpenAI-compatible API
-  api_key_env: "TOGETHER_API_KEY"               # export TOGETHER_API_KEY="..."
-
-  # Judge: GPT-4o-mini via OpenAI (cheap, reliable judge)
-  # NOTE: judge uses separate OpenAI client — set OPENAI_API_KEY too
-  judge_model: "gpt-4o-mini"
-  judge_base_url: null                          # Uses OpenAI default
-  judge_api_key_env: "OPENAI_API_KEY"
-
-  max_concurrent: 20              # Together supports high concurrency
-  requests_per_minute: 300        # Together serverless RPM
-  max_retries: 3
-  retry_delay: 5
-
-  temperature: 0.7
-  max_tokens: 1024
-  judge_temperature: 0.0
-  judge_max_tokens: 256
-
-# ── Evaluation ──
-evaluation:
-  sbert_model: "all-MiniLM-L6-v2"
-  behavioral_features:
-    - response_length
-    - code_block_ratio
-    - list_structure_ratio
-    - hedge_word_ratio
-    - question_ratio
-    - sentence_count
-  pss_weights:
-    quality_variance: 0.4
-    semantic_variance: 0.3
-    behavioral_variance: 0.3
-
-# ── Mismatch Analysis ──
 mismatch:
-  avoidance_method: "relative_mean"   # Best from pilot sweep
-  avoidance_threshold: 0.5            # Best from pilot sweep
-  holdout_queries: 20                 # Per cluster, for routing evaluation
-  profile_queries: 80                 # Per cluster, for building avoidance sets
+  avoidance_method: "relative_mean"
+  avoidance_threshold: 0.5
+  holdout_queries: 20
+  profile_queries: 80
 
-# ── Output ──
 output:
   dir: "outputs_full"
-  responses_file: "full_responses.jsonl"
-  pss_file: "full_pss_scores.csv"
-  figures_dir: "outputs_full/figures"
-
-seed: 42

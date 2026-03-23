@@ -1,0 +1,634 @@
+\documentclass[11pt]{article}
+\usepackage[review]{acl}
+\usepackage{times}
+\usepackage{latexsym}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{multirow}
+\usepackage{xcolor}
+
+\setlength\titlebox{6cm}
+
+\title{DISHA: Prompt Mismatch Avoidance via Concept-Graph Propagation}
+
+\author{Anonymous EMNLP Submission}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Large language models are sensitive to the choice of system prompt, yet most deployment systems use a single prompt for all queries regardless of domain. We systematically quantify this \textit{prompt--domain mismatch} problem across 51 topical clusters from ShareGPT conversations (standalone queries; $\sim$30\% multi-turn follow-ups are excluded), finding that prompt choice causes quality swings of 2.6 points on average (max 4.2) on a 10-point scale, affecting 93\% of queries across a 15-prompt pool. We introduce DISHA\footnote{Hindi: \textit{disha} (direction/guidance)---giving each query the right direction toward its best prompt.}, a lightweight routing framework that combines per-cluster prompt avoidance with \textit{concept-graph propagation} (F1\,=\,0.80 at 50\% coverage vs.\ 0.78 majority-class). On held-out queries, DISHA gains +0.07 [95\% CI: +0.02, +0.11] over the best uniform prompt---and +0.72 [+0.67, +0.77] over random prompting (blended +0.34 over realistic traffic), with the larger gain reflecting avoidance of clearly harmful prompts that a careful practitioner might already exclude. Paraphrasing experiments confirm avoidance is behavioral, not lexical. Human evaluation (180 pairs, one annotator plus two cross-family LLM evaluators, Fleiss' $\kappa$=0.28) shows 63.3\% DISHA preference; a judge-free code execution test confirms the avoidance ranking (P05: 27\% pass@1 vs.\ P03: 80\%). Routing adds $\sim$17ms. We replicate on LMSYS-Chat-1M and validate cross-model on Gemini 2.5 Flash (+1.74 gain, partly due to greater prompt sensitivity), finding that core avoidances transfer but specific sets require per-deployment profiling. The taxonomy is stable across datasets, thresholds ($\geq$60--$\geq$160), and auto-generated prompt pools. Code and data will be released.
+\end{abstract}
+
+\section{Introduction}
+
+When deploying large language models (LLMs), practitioners must choose a system prompt---a set of instructions that shapes the model's behavior. This choice is typically made once and applied uniformly: a customer support bot uses one prompt, a coding assistant uses another. However, real-world query streams are heterogeneous, spanning topics from cooking to cryptography within a single system. Multiple candidate prompts arise naturally in practice: A/B testing, multi-tenant systems, persona-switching assistants, and prompt iteration. We focus on standalone queries; multi-turn follow-ups are filtered.
+
+We ask: \textit{how much does the wrong system prompt hurt, and can the damage be systematically mapped?} Through large-scale experiments on 101 clusters across two datasets and 15 prompts, we find that prompt--domain mismatch degrades quality by 2.6--3.0 points on average (max 4.2) on a 10-point scale, affecting 93\% of queries. A Socratic prompt applied to ``What spices go in tikka masala?'' responds with ``What do you already know about Indian cuisine?''---scoring 4.6 vs.\ 8.4 with a structured summarizer. Crucially, this mismatch landscape is \textit{structured}: certain prompt behaviors are universally harmful (Socratic questioning, creative narration), others domain-conditional (code formatting), and a few almost never harmful. This structure is stable across datasets, cluster thresholds, auto-generated prompt pools, and model families (Llama and Gemini).
+
+These findings motivate DISHA, a routing framework using per-cluster \textit{avoidance sets}. On held-out queries, DISHA achieves +0.72 [95\% CI: +0.67, +0.77] over random prompting (+0.07 [+0.02, +0.11] over Uniform-Best---significant but modest; blended +0.34). For practitioners with a strong default, DISHA's primary value is avoidance rather than selection. \textit{Concept-graph propagation} predicts avoidance for unprobed clusters via neighbor voting (F1\,=\,0.80--0.85 depending on coverage). Paraphrasing experiments confirm avoidance reflects \textit{behavioral} mismatch, not surface wording ($p < 10^{-6}$).
+
+Our contributions are:
+\begin{enumerate}
+\item \textbf{Diagnostic characterization} of prompt--domain mismatch across 101 clusters, two datasets, two model families (Llama, Gemini), and 15 prompts: the first systematic map of universally harmful vs.\ domain-conditional prompt behaviors (2.6--3.0 pt swings, $p < 10^{-6}$), stable across cluster thresholds ($\geq$60 to $\geq$160) and auto-generated prompt pools, with paraphrasing experiments on P05 and P14 confirming avoidance is behavioral, not lexical (gap: 1.2--1.8 pts behavior vs.\ 0.9 pts wording).
+\item \textbf{DISHA routing framework}: per-cluster avoidance sets with concept-graph propagation (F1\,=\,0.80 at 50\% coverage vs.\ 0.78 majority-class), with no learned model at inference (17ms overhead).
+\item \textbf{Validated gains}: +0.72 (Llama) and +1.74 (Gemini) over random, with core avoidances transferring across model families but specific sets requiring per-deployment profiling.
+\end{enumerate}
+
+\section{Related Work}
+
+\paragraph{Prompt Optimization.}
+Several methods optimize prompts for specific tasks. DSPy \citep{khattab2023dspy} compiles declarative programs into optimized prompts via bootstrapped demonstrations. MIPRO \citep{opsahl2024optimizing} proposes multi-prompt optimization using Bayesian methods. OPRO \citep{yang2024opro} uses LLMs as optimizers. APE \citep{zhou2023large} automatically generates and selects instructions. PromptAgent \citep{wang2024promptagent} uses strategic planning for expert-level optimization. These methods optimize a \textit{single} prompt per task; DISHA instead routes across \textit{existing} prompts per query domain, complementing rather than replacing optimization.
+
+\paragraph{LLM Routing.}
+RouteLLM \citep{ong2024routellm} routes queries between strong and weak \textit{models} based on difficulty. Other work routes across model sizes or API providers for cost-quality tradeoffs \citep{yang2024large}. These systems choose \textit{which model} to call; DISHA chooses \textit{which prompt} to use within a single model---an orthogonal dimension that can be combined with model routing.
+
+\paragraph{Prompt Sensitivity.}
+\citet{sclar2024quantifying} quantify sensitivity to formatting choices in few-shot prompts. \citet{lu2022fantastically} show that example ordering dramatically affects performance. \citet{voronov2024mind} demonstrate that format variations confound in-context learning evaluations. \citet{mizrahi2024state} call for multi-prompt evaluation to avoid misleading benchmark scores. These works \textit{measure} sensitivity; DISHA \textit{exploits} it for routing and proposes a concrete mitigation strategy.
+
+\paragraph{Prompt Selection and Retrieval.}
+\citet{rubin2022learning} train a retriever to select in-context examples per query. This is complementary: example retrieval selects \textit{what to show} the model; DISHA selects \textit{how to instruct} it. Quantitatively, \citet{sclar2024quantifying} report up to 76\% accuracy variance from formatting; MIPRO \citep{opsahlong2024mipro} achieves up to +13\% via prompt optimization; RouteLLM \citep{ong2024routellm} reduces cost by 48\% via model routing. DISHA achieves +9.6\% quality improvement on our evaluation metric, over random prompting, on a complementary axis (prompt routing within a single model). The approaches are composable: select the model (RouteLLM), then the prompt (DISHA).
+
+\section{Method}
+\label{sec:method}
+
+\subsection{Problem Formulation}
+
+Let $\mathcal{Q}$ be a stream of user queries and $\mathcal{P} = \{p_1, \ldots, p_K\}$ a set of $K$ system prompts. Each query $q$ belongs to a domain cluster $c(q) \in \mathcal{C}$. The quality of a response generated with prompt $p_j$ for query $q$ is $s(q, p_j) \in [1, 10]$. We define the \textit{compatibility} of cluster $c$ with prompt $p_j$ as:
+\begin{equation}
+M[c, p_j] = \mathbb{E}_{q \in c}[s(q, p_j)]
+\end{equation}
+The routing problem is to select $p^*(q) = \arg\max_{p_j} M[c(q), p_j]$.
+
+\subsection{Phase 1: Offline Profiling}
+
+Figure~\ref{fig:framework} (Appendix) summarizes the four-phase pipeline.
+
+\paragraph{Concept Extraction and Clustering.}
+We extract concepts from each conversation using the Concept-kNN pipeline \citep{anonymous2026conceptknn}: spaCy dependency parsing extracts noun phrases and named entities, filtered by corpus-level IDF weights (terms appearing in $>$50\% of documents are discarded). These sparse concept vectors form a kNN graph ($k$=15, chosen to balance connectivity and locality; $k$=10 and $k$=20 yield similar cluster structure). The Leiden algorithm \citep{traag2019louvain} with resolution 1.0 (standard default) produces 2,444 clusters from 162K ShareGPT conversations (median size 58). We select clusters with $\geq$120 conversations for profiling (71 eligible, 51 used). Mismatch magnitude is stable across thresholds $\geq$60 to $\geq$160 (mean quality range 2.4--2.7).
+
+\paragraph{Prompt Probing.}
+For each selected cluster, we sample 100 queries and generate responses with all $K$=15 prompts. An LLM judge (GPT-4o; \citealp{zheng2024judging}) scores each response on helpfulness, accuracy, completeness, and clarity, producing the compatibility matrix $M \in \mathbb{R}^{N \times K}$. We reserve 20 queries per cluster as a held-out test set; the remaining 80 are used for profiling.
+
+\subsection{Phase 2: Avoidance Set Construction}
+
+We define the \textit{avoidance set} for cluster $c$:
+\begin{equation}
+\text{Avoid}(c) = \{p_j : M[c, p_j] < M[c, p^*_c] - \tau\}
+\end{equation}
+where $p^*_c = \arg\max_{p_j} M[c, p_j]$ and $\tau$ is the avoidance threshold (we recommend relative-mean, $\tau$=0.5; see §\ref{sec:ablations}). The \textit{safe set} is $\text{Safe}(c) = \mathcal{P} \setminus \text{Avoid}(c)$, and the \textit{best prompt} is $\text{Best}(c) = p^*_c$.
+
+\paragraph{Avoidance Taxonomy.}
+Prompts fall into three categories based on avoidance frequency across clusters: \textit{majority-avoided} ($>$70\% of clusters), \textit{domain-specific} (20--70\%), and \textit{rarely avoided} ($<$20\%).
+
+\subsection{Phase 3: Zero-Shot Propagation}
+
+For clusters that have not been probed, we predict avoidance sets using concept-graph structure. Given an unprobed cluster $c_u$, we find its $k$ nearest probed clusters $\mathcal{N}(c_u) = \{c_1, \ldots, c_k\}$ by cosine similarity of IDF-weighted concept vectors. For each prompt $p_j$, we compute a similarity-weighted avoidance vote:
+\begin{equation}
+\small
+\text{vote}(c_u, p_j) \!=\! \frac{\sum_{c_i \in \mathcal{N}} \text{sim}(c_u, c_i) \!\cdot\! \mathbf{1}[p_j \!\in\! \text{Avoid}(c_i)]}{\sum_{c_i \in \mathcal{N}} \text{sim}(c_u, c_i)}
+\end{equation}
+If $\text{vote}(c_u, p_j) \geq \theta$, we predict $p_j \in \text{Avoid}(c_u)$.
+
+\paragraph{Worked Example.} For an unprobed ``Django deployment'' cluster, the three nearest probed neighbors are ``Flask deployment'' (sim=0.82, avoids \{P05, P06\}), ``Django debugging'' (sim=0.76, avoids \{P05, P14\}), and ``Node.js deployment'' (sim=0.71, avoids \{P05, P06\}). The vote for P05 is $(0.82\!+\!0.76\!+\!0.71)/2.29 = 1.0$ (avoided); for P06 it is $(0.82\!+\!0.71)/2.29 = 0.67 < \theta\!=\!0.7$ (safe).
+
+\subsection{Phase 4: Online Routing}
+
+At inference time, routing proceeds in four steps: (1)~extract concepts from query $q$ ($\sim$10ms); (2)~match to nearest cluster via kNN ($\sim$5ms); (3)~filter $\text{Avoid}(c(q))$ ($\sim$1ms); (4)~select $\text{Best}(c(q))$ ($\sim$1ms). Total overhead is $\sim$17ms with no additional LLM calls.
+
+\section{Experiments}
+
+\subsection{Setup}
+
+\paragraph{Data.} We use two datasets of real user--LLM conversations: ShareGPT \citep{sharegpt2023} (162K conversations, primarily from ChatGPT) and LMSYS-Chat-1M \citep{zheng2024lmsyschat1m} (98K conversations from diverse models including Claude, GPT, and Llama). After concept extraction and clustering, we select 51 clusters from ShareGPT (2,444 total clusters, Leiden resolution 1.0, $\geq$120 threshold, 71 eligible) and 50 from LMSYS (1,710 total clusters, same resolution, $\geq$60 threshold, 602 eligible; the lower threshold reflects LMSYS's smaller cluster sizes, median 51 vs.\ 58). Both span diverse domains including cooking, cryptography, fiction writing, cloud computing, and mental health. We filter context-dependent queries using two criteria: (1)~queries shorter than 20 characters beginning with pronouns or demonstratives, and (2)~clusters where the LLM judge returns 100\% error rate across all prompts. Five ShareGPT clusters were removed via criterion~(2).
+
+\paragraph{Prompts.} We design 15 system prompts spanning behavioral archetypes, chosen to cover the range of common deployment personas (helpful assistant, technical specialist, educator, creative writer, etc.) without optimization for this study. The set includes: helpful default (P01), technical debugger (P02), concise expert (P03), detailed explainer (P04), Socratic guide (P05), creative writer (P06), formal academic (P07), step-by-step solver (P08), practical engineer (P09), safety-focused (P10), casual friendly (P11), bullet summarizer (P12), chain-of-thought (P13), code-only (P14), and pros/cons analyst (P15).
+
+\paragraph{Models.} Our main experiments use Llama-3.3-70B-Instruct \citep{llama33} via Together API, with cross-model validation on Gemini 2.5 Flash. The same GPT-4o judge scores all model outputs.
+
+\paragraph{Scale.} The full experiment generates 76,500 responses (51 clusters $\times$ 100 queries $\times$ 15 prompts), yielding 73,017 clean scored records after filtering. All routing evaluations use held-out queries (20 per cluster, unseen during profiling).
+
+\paragraph{Judge Validation.} Self-consistency tests on both datasets show strong ranking consistency (Pearson $r$=0.80--0.81, MAE=0.78--0.94). A systematic positive shift on rescoring (+0.28--0.45) does not affect routing since DISHA uses relative comparisons. A position bias test confirms no ordering effect (Appendix~\ref{app:position}). As judge-free validation, we test all 15 prompts on 15 coding tasks via code execution: the avoidance ranking aligns with pass@1 (P05: 27\% vs.\ P03: 80\%), and DISHA routing improves pass@1 by +12.4\% over random (Appendix~\ref{app:judgefree}).
+
+\subsection{RQ1: Mismatch Magnitude}
+\label{sec:rq1}
+
+Table~\ref{tab:mismatch} shows the severity of prompt--domain mismatch. The mean quality range across 51 clusters is 2.55 points (max 4.23). The Kruskal-Wallis test confirms significant prompt effects ($H$=10,629, $p < 10^{-6}$), and the Friedman test confirms cluster$\times$prompt interaction ($\chi^2$=518, $p < 10^{-6}$). Kendall's $\tau$=0.621 measures mean pairwise rank correlation of prompt preferences between clusters ($\tau$=1.0 if all clusters agreed); 16\% of cluster pairs show $\tau < 0.5$, indicating substantial disagreement.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Metric} & \textbf{Value} \\
+\midrule
+Mean quality range (best$-$worst) & 2.55 pts \\
+Max quality range & 4.23 pts \\
+Queries with $>$2-pt swing & 93.5\% \\
+Queries with $>$3-pt swing & 84.0\% \\
+Kruskal-Wallis $H$ & 10,629 \\
+Friedman $\chi^2$ (interaction) & 517.6 \\
+Kendall's $\tau$ (pref.\ divergence) & 0.621 \\
+Cluster pairs with $\tau < 0.5$ & 16\% \\
+\bottomrule
+\end{tabular}
+\caption{Prompt--domain mismatch magnitude (51 ShareGPT clusters, Llama-3.3-70B). 93.5\% of queries experience $>$2-point quality swings from prompt choice alone.}
+\label{tab:mismatch}
+\end{table}
+
+\subsection{RQ2: Avoidance Taxonomy}
+\label{sec:rq2}
+
+Table~\ref{tab:taxonomy} shows the avoidance decomposition. P05 (Socratic Guide) is the most broadly harmful, avoided by 88\% of clusters. P06 (Creative Writer) applies narrative framing to factual queries, harming 80\%. Domain-specific patterns reveal nuanced interactions: P14 (Code-Only) is catastrophic for creative writing but beneficial for programming clusters; P03 (Concise Expert) is too terse for complex queries but appropriate for simple factual ones.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}llr@{}}
+\toprule
+\textbf{Category} & \textbf{Prompt} & \textbf{Avoid \%} \\
+\midrule
+\multirow{2}{*}{Majority} & P05 Socratic Guide & 88\% \\
+ & P06 Creative Writer & 80\% \\
+\midrule
+\multirow{2}{*}{Domain-spec.} & P14 Code-Only & 62\% \\
+ & P03 Concise Expert & 48\% \\
+\midrule
+\multirow{2}{*}{Rarely bad} & P07 Formal Academic & 6\% \\
+ & P09 Practical Engineer & 2\% \\
+\bottomrule
+\end{tabular}
+\caption{Avoidance taxonomy across 51 clusters. Majority-avoided prompts are harmful in most domains; domain-specific prompts require per-cluster routing.}
+\label{tab:taxonomy}
+\end{table}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig1_heatmap.pdf}
+  \caption{Compatibility matrix $M$[cluster, prompt] for a representative subset of 15 clusters. Green indicates high quality; red indicates low quality (a diverging blue-red colormap is provided in supplementary materials for accessibility). $\times$ marks prompts in the avoidance set. P05 (Socratic) and P06 (Creative) are consistently red; P14 (Code-Only) and P03 (Concise) show domain-dependent patterns. Representative cluster topics: C6=creative fiction, C2=Python programming, C14=cloud computing, C23=cooking recipes.}
+  \label{fig:heatmap}
+\end{figure*}
+
+\subsection{RQ3: Routing Evaluation}
+\label{sec:rq3}
+
+Table~\ref{tab:routing} presents routing results on held-out queries with 95\% bootstrap confidence intervals (10,000 resamples). DISHA-Best achieves 8.22 [8.14, 8.30], a gain of +0.72 [+0.67, +0.77] over Random-Any---significant with non-overlapping CIs. Both avoidance and selection contribute: avoidance (Random-Safe vs.\ Random-Any) gains +0.27, while per-cluster selection (DISHA-Best vs.\ Random-Safe) adds +0.45.\footnote{Component CIs are not additive because avoidance and selection gains are correlated across bootstrap samples.} The quality landscape is asymmetric in a different sense: the penalty for a bad prompt ($-$3.22 for Worst) far exceeds the reward for optimal selection (+0.45 over the safe-set mean). This means avoidance provides a robust floor---it prevents catastrophic failures---while selection adds per-cluster precision on top.
+
+\paragraph{Why Both Components Matter.}
+Avoidance (binary per cluster-prompt) is amenable to zero-shot propagation (F1\,=\,0.80--0.85) and long-tail fallback. Selection requires the compatibility matrix but adds per-cluster precision. In practice: apply majority avoidances universally, propagate domain-specific ones where neighbor similarity suffices, and use selection where profiling data exists.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lrl@{}}
+\toprule
+\textbf{Strategy} & \textbf{Mean} & \textbf{$\Delta$ [95\% CI]} \\
+\midrule
+Oracle & 8.76 & +1.26 [+1.22, +1.31] \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Per-cluster routing:}} \\
+\quad DISHA-Best & 8.22 & +0.72 [+0.67, +0.77] \\
+\quad SBERT Router & 8.21 & +0.71 [+0.66, +0.76] \\
+\quad TF-IDF Router & 8.18 & +0.69 [+0.64, +0.74] \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Global strategies:}} \\
+\quad Uniform-Best (P12) & 8.15 & +0.65 [+0.61, +0.70] \\
+\quad Random-Top5 & 8.07 & +0.57 [+0.55, +0.60] \\
+\quad Majority-Avoid & 7.77 & +0.27 [+0.26, +0.28] \\
+\quad Length Heuristic & 7.70 & +0.20 [+0.13, +0.27] \\
+\midrule
+Random-Any & 7.50 & --- \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Gain decomposition (DISHA-Best):}} \\
+\quad Avoidance & --- & +0.27 [+0.26, +0.29] \\
+\quad Selection & --- & +0.45 [+0.40, +0.49] \\
+\quad vs.\ Uniform-Best & --- & +0.07 [+0.02, +0.11] \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Realistic traffic (15\% probed + 85\% long-tail):}} \\
+\quad Blended gain & --- & +0.34 \\
+\bottomrule
+\end{tabular}
+\caption{Routing evaluation on held-out ShareGPT queries (bootstrap 95\% CIs). Avoidance contributes 38\% of total gain; blended gain over realistic traffic is +0.34.}
+\label{tab:routing}
+\end{table}
+
+\paragraph{Comparison with Learned Routers.}
+We compare against SBERT and TF-IDF routers, both trained on the same 80-query split. DISHA-Best (8.22) slightly outperforms SBERT (8.21) and TF-IDF (8.18) without a trained classifier at inference. Notably, the concept graph's primary value is not in the routing task itself---where a simple classifier suffices---but in \textit{zero-shot propagation} to unprobed clusters, a capability learned routers lack without retraining.
+
+\paragraph{Stratified Analysis.}
+Table~\ref{tab:stratified} shows gains by query difficulty quartile. All gains are statistically significant, with the largest improvements for the most vulnerable queries. Q1 and Q2 together account for the majority of total improvement.
+
+\begin{table}[t]
+\centering
+\small
+\small
+\begin{tabular}{@{}lrrl@{}}
+\toprule
+\textbf{Quartile} & \textbf{Rand.} & \textbf{DISHA} & \textbf{$\Delta$ [95\% CI]} \\
+\midrule
+Q1 (worst) & 4.67 & 5.50 & +0.83 [+0.74, +0.91] \\
+Q2 & 6.76 & 7.50 & +0.74 [+0.68, +0.81] \\
+Q3 & 8.40 & 9.04 & +0.64 [+0.60, +0.67] \\
+Q4 (best) & 9.62 & 10.01 & +0.39 [+0.36, +0.42] \\
+\bottomrule
+\end{tabular}
+\caption{Stratified routing gains by query difficulty (bootstrap 95\% CIs). All gains are significant.}
+\label{tab:stratified}
+\end{table}
+
+\subsection{RQ4: Zero-Shot Propagation}
+\label{sec:rq4}
+
+Table~\ref{tab:propagation} presents leave-$K$-out cross-validation results for concept-graph neighbor voting ($k$=5, $\theta$=0.5). F1 remains above 0.80 across all settings, even with 49\% of clusters unprobed.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+$K$ & \textbf{\% Unpr.} & \textbf{F1} & \textbf{F1$^*$} & \textbf{Acc.} & \textbf{Gap} \\
+\midrule
+5 & 10\% & .848 & .883 & .968 & .094 \\
+10 & 20\% & .829 & .882 & .965 & .062 \\
+15 & 29\% & .802 & .872 & .964 & .067 \\
+20 & 39\% & .799 & .833 & .957 & .060 \\
+25 & 49\% & .802 & .822 & .956 & .067 \\
+\bottomrule
+\end{tabular}
+\caption{Zero-shot propagation results (neighbor voting, $k$=5, $\theta$=0.5). F1$^*$ excludes two clusters with empty avoidance sets (see text). Gap = quality difference between predicted-best and true-best prompt.}
+\label{tab:propagation}
+\end{table}
+
+\paragraph{Failure Analysis.}
+Two clusters have empty ground-truth avoidance sets (all prompts acceptable). Propagation predicts 1--2 false avoidances but the quality gap is only 0.06---routing to any prompt is fine. Excluding these, F1 rises to 0.88 at $K$=5 (column F1$^*$). Among remaining clusters, the worst quality gap is 0.14; propagation sometimes misclassifies prompts but never causes catastrophic routing.
+
+\paragraph{Propagation to Long-Tail Clusters.}
+The 2,035 long-tail clusters (20--80 conversations, $\sim$52\% of traffic) have low similarity to probed clusters. For these, only majority avoidances apply (+0.27), not the full DISHA system (+0.72). The effective gain over a realistic query mix depends on the probed-vs-long-tail traffic ratio.
+
+\subsection{RQ5: Prompt Wording Sensitivity}
+\label{sec:rq5}
+
+A concern with the avoidance taxonomy is that it might be specific to particular prompt wordings. We test this with paraphrasing experiments on two prompts: P05 (Socratic, majority-avoided) and P14 (Code-Only, domain-specific). For each, we create three paraphrased variants preserving the core behavior plus two controls with different behavior (7 variants $\times$ 5 clusters $\times$ 20 queries = 700 generations each).
+
+\paragraph{P05 (Socratic).} All four Socratic variants score significantly below direct-answer controls (Mann-Whitney $p < 10^{-6}$; Socratic mean 6.33 $\pm$ 1.64 vs.\ controls 7.57 $\pm$ 1.48). The behavioral gap (1.2 pts) exceeds the wording effect (0.9 pts).
+
+\paragraph{P14 (Code-Only).} All four code-formatting variants score below structured-prose controls ($p < 10^{-6}$; code mean 6.08 $\pm$ 1.78 vs.\ controls 7.85 $\pm$ 1.38). The behavioral gap (1.8 pts) exceeds the wording effect (0.9 pts). On P14-avoiding clusters, the gap widens to 2.2 pts. This confirms that avoidance is behavioral---not lexical---for both majority-avoided and domain-specific prompts.
+
+\subsection{RQ6: Human Evaluation}
+\label{sec:rq6}
+
+To validate that LLM-judge scores reflect real quality differences, we conduct a human evaluation with 180 paired comparisons, stratified proportionally by difficulty quartile (Q1:~67, Q2:~56, Q3:~38, Q4:~19; sizes reflect available pairs per quartile). Each pair is judged by a single annotator (an NLP researcher, blind to routing condition)\footnote{We assess reliability using Claude Opus 4.5 and Gemini 2.5 Pro as additional evaluators (see IAA below).} who is shown a user query and two responses---one generated with the DISHA-routed prompt, the other with a randomly selected prompt---in randomized A/B order (the annotator is blind to which response is DISHA-routed). The annotator judges which response better answers the query (A~better / B~better / About the same).
+
+Table~\ref{tab:human} shows the results. DISHA-routed responses are preferred 51.7\% of the time vs.\ 35.0\% for random prompting (13.3\% ties). Excluding ties, DISHA wins 59.6\% of head-to-head comparisons.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+& \textbf{DISHA} & \textbf{Tie} & \textbf{Random} & $n$ \\
+\midrule
+Overall & 51.7\% & 13.3\% & 35.0\% & 180 \\
+\midrule
+Q1 (worst) & 46\% & 21\% & 33\% & 67 \\
+Q2 & 54\% & 14\% & 32\% & 56 \\
+Q3 & 53\% & 0\% & 47\% & 38 \\
+Q4 (best) & 63\% & 11\% & 26\% & 19 \\
+\bottomrule
+\end{tabular}
+\caption{Human evaluation: pairwise preference for DISHA-routed vs.\ random-prompt responses (A/B randomized). LLM evaluator agreement reported in Inter-Annotator Agreement below.}
+\label{tab:human}
+\end{table}
+
+\paragraph{Quartile Patterns.}
+Q1 (worst) shows 46\% DISHA preference with the highest tie rate (21\%), reflecting a \textit{floor effect}: when both responses are mediocre (mean quality 4.67/10), humans struggle to distinguish marginal differences that the LLM judge detects on a continuous scale. Q4 shows the strongest preference (63\%, $n$=19) despite the smallest automated gain, suggesting sensitivity to \textit{stylistic} fit when both responses are adequate; however, the small sample warrants caution.
+
+\paragraph{Correlation with Automated Scores.}
+Per-pair correlation between human preference and LLM-judge score difference is low ($r$=0.08). This does not mean the measures disagree; rather, it reflects a \textit{granularity mismatch}: the LLM judge produces continuous scores where most DISHA-vs-random differences are small ($<$1 point), while human pairwise judgment collapses these to a three-way choice. When the LLM-judge difference exceeds 1.0 point, human agreement rises to 55\%. Both methods agree directionally at the aggregate level: DISHA routing improves response quality according to both automated (all CIs exclude zero) and human (59.6\% win rate) evaluation.
+
+\paragraph{Inter-Annotator Agreement.}
+We employ Claude Opus 4.5 and Gemini 2.5 Pro as additional evaluators on the same pairs (179 of 180; one excluded due to Gemini API failure). All three prefer DISHA (human: 52\%, Opus: 49\%, Gemini: 61\%). Pairwise Cohen's $\kappa$ ranges from 0.14 (human--Gemini) to 0.44 (Opus--Gemini), with Fleiss' $\kappa$ = 0.28 (fair agreement)---consistent with subjective quality evaluation \citep{zheng2024judging}. The lower human--Gemini $\kappa$ reflects Gemini's near-zero tie rate (2\% vs.\ 13\%); the higher Opus--Gemini $\kappa$ (0.44) indicates cross-family LLM convergence. We note that LLM evaluators are not fully independent of the automated judge (GPT-4o); their agreement provides cross-family signal (Anthropic, Google, OpenAI) but should not be interpreted as independent human-level corroboration.
+
+By majority vote (2-of-3), DISHA is preferred in 59\% of pairs vs.\ 34\% random (7\% tie). \textbf{Excluding ties, DISHA wins 63.3\%}. Agreement is unanimous in 40\% of pairs, and the preference holds across all quartiles (Q1:~51\%, Q2:~70\%, Q3:~61\%, Q4:~50\%).
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig3_ablations.pdf}
+  \caption{Ablation studies. \textbf{(a)}~Profiling budget: 20 queries per cluster captures 92\% of the full-budget routing gain, enabling a 4$\times$ reduction in profiling cost. \textbf{(b)}~Concept-graph neighbor voting consistently outperforms random neighbor assignment by +0.07--0.12 F1, justifying the concept extraction pipeline.}
+  \label{fig:ablations}
+\end{figure*}
+
+\subsection{Cross-Dataset and Cross-Model Validation}
+
+We replicate on LMSYS-Chat-1M \citep{zheng2024lmsyschat1m} (98K conversations from diverse model families, 50 clusters) and validate cross-model on Gemini 2.5 Flash (46 ShareGPT clusters, same queries, different generation model). Table~\ref{tab:crossval} shows results.
+
+\begin{table}[t]
+\centering
+\small
+\resizebox{\columnwidth}{!}{
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Metric} & \textbf{ShareGPT} & \textbf{LMSYS} & \textbf{Gemini} \\
+& \textbf{(Llama)} & \textbf{(Llama)} & \textbf{(Gemini)} \\
+\midrule
+Clusters & 51 & 50 & 46 \\
+DISHA-Best & 8.22 & 8.24 & 7.15 \\
+Random-Any & 7.50 & 7.46 & 5.41 \\
+Gain [95\% CI] & +0.72 [.67,.77] & +0.78 [.72,.83] & +1.74 [1.62,1.86] \\
+Quality range & 2.55 & 2.94 & 3.01 \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Avoidance frequency:}} \\
+\quad P05 Socratic & 88\% & 98\% & 72\% \\
+\quad P06 Creative & 80\% & 92\% & 85\% \\
+\quad P14 Code-Only & 62\% & 84\% & 17\% \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Gain decomposition:}} \\
+\quad Avoidance & +0.27 (38\%) & +0.25 (32\%) & +0.37 (21\%) \\
+\quad Selection & +0.45 (62\%) & +0.53 (68\%) & +1.37 (79\%) \\
+\midrule
+Blended gain & +0.34 & +0.33 & +0.58 \\
+\bottomrule
+\end{tabular}}
+\caption{Cross-dataset and cross-model validation. P05/P06 avoidance transfers; Gemini shows larger gains (+1.74) but model-specific avoidance sets (e.g., P04: 98\% on Gemini vs.\ 0\% on Llama). Blended gain assumes 15\% probed + 85\% long-tail traffic with majority avoidances only.}
+\label{tab:crossval}
+\end{table}
+
+The core avoidance phenomenon transfers: P05 and P06 are majority-avoided on both Llama and Gemini. Gemini shows larger absolute gains (+1.74; blended +0.58) partly due to greater prompt sensitivity (range 3.01 vs.\ 2.55) and a lower baseline (5.41 vs.\ 7.50). In relative terms, DISHA recovers 57\% of the oracle gap on Llama and 60\% on Gemini, suggesting comparable routing effectiveness despite different absolute scales. The selection component is disproportionately larger on Gemini (+1.37 vs.\ +0.45), reflecting sharper quality peaks and valleys. P12 ranks first on Llama, P03 on Gemini; P12's dominance may reflect judge preference for structured output, making the +0.07 Uniform-Best gain conservative. The full taxonomy is model-dependent (best-prompt agreement 9\%), confirming per-deployment profiling is necessary. The taxonomy is stable across cluster thresholds ($\geq$60 to $\geq$160).
+
+\subsection{Ablations}
+\label{sec:ablations}
+
+\paragraph{Profiling Budget.}
+With just 20 queries per cluster, DISHA achieves +0.62 over random (92\% of full-budget gain).\footnote{Ablation gains differ slightly from Table~\ref{tab:routing} due to a stricter threshold (relative-best, $\tau$=2.0).} This reduces profiling cost from 1,200 to 300 LLM calls per cluster.
+
+\paragraph{Prompt Pool Size.}
+DISHA's relative gain scales inversely with pool size: 5 prompts (+0.98), 10 (+0.74), 15 (+0.67). Smaller pools are riskier, making routing more valuable.
+
+\paragraph{Concept Graph vs.\ Baselines.}
+We compare concept-graph propagation against: (a) random neighbors (F1=0.69), (b) majority-class prediction (F1=0.78), and (c) SBERT embeddings (F1=0.75; Appendix~\ref{app:sbert_prop}). Concept-graph voting achieves F1=0.81; the advantage over SBERT (+0.06) confirms that sparse concept features capture avoidance-relevant structure better than generic embeddings (Figure~\ref{fig:ablations}b; full comparison across $K$ in Appendix~\ref{app:sbert_prop}).
+
+\paragraph{Threshold Robustness.}
+We sweep thresholds across three methods and 12 configurations. DISHA-Best is invariant to threshold (always 8.17). Avoidance gains range +0.10 to +0.41; the taxonomy degrades gracefully (P05: 86--98\% across all $\tau$; Appendix~\ref{app:threshold}).
+
+\paragraph{Auto-Generated Prompt Pools.}
+We test DISHA with MIPROv2 \citep{opsahlong2024mipro} and OPRO \citep{yang2024opro} prompt pools (46 clusters; Appendix~\ref{app:autopool}). The avoidance taxonomy emerges in both. MIPROv2's eccentric personas yield 3 majority-avoided prompts and a \textit{larger} gain (+0.91); OPRO converges to homogeneous prompts (range 0.40) but DISHA still gains +0.09 over Uniform-Best.
+
+\section{Analysis}
+
+\paragraph{Why Does P05 (Socratic) Fail?}
+P05 generates questions instead of answers: for ``What are the mental triggers in Product Launch Formula?'' it responds ``What do you already know about persuasion?'' Our paraphrasing experiments (\S\ref{sec:rq5}) confirm this is behavioral for both P05 and P14.
+
+\paragraph{Domain-Specific and Residual Avoidance.}
+P14 (Code-Only) scores 7.6 for programming but 5.7 for creative writing---avoidance must be per-cluster. Ablating P05/P06 raises Random-Any by +0.27, but DISHA still gains +0.066 [+0.023, +0.111] over Uniform-Best. Per-cluster analysis (Appendix~\ref{app:percluster}) shows DISHA wins on 16/44 clusters (up to +0.70) with worst-case loss $-$0.15.
+
+\paragraph{DISHA-Top3 vs.\ DISHA-Best.}
+DISHA-Top3 (randomly selecting from the top-3 safe prompts) scores 8.15, close to DISHA-Best at 8.22. Since top-3 prompts score within 0.3 points of each other, Top3 provides robustness against profiling noise and is preferable when queries are limited (Figure~\ref{fig:ablations}a).
+
+\paragraph{When Does DISHA Fail?}
+DISHA underperforms in three cases: (1)~flat clusters where all prompts score within 0.5 pts (23/44 clusters gain $<$0.10), (2)~profiling variance misidentifying the best prompt (mitigated by DISHA-Top3), and (3)~cross-model transfer, where avoidance sets do not port between Llama and Gemini (best-prompt agreement 9\%). The worst-case loss is only $-$0.15 over Uniform-Best.
+
+\paragraph{Practical Deployment.}
+Profiling is model-specific. Three tiers: \textit{Tier~1 (zero cost):} remove P05/P06 as defaults. \textit{Tier~2:} profile 20 queries/cluster (92\% of gain). \textit{Tier~3:} propagate via concept graph (F1\,=\,0.80).
+
+\section{Conclusion}
+
+We presented DISHA, a framework for diagnosing and mitigating prompt--domain mismatch. Across two datasets and two model families, prompt choice causes 2.6--3.0 point quality swings; this mismatch is structured and stable. DISHA achieves +0.72--1.74 over random at 17ms, with core avoidances transferring across models while specific sets require per-deployment profiling. Auto-generated pools (MIPROv2) show even larger gains (+0.91). Prompt routing within a single model is a practical complement to model routing.
+
+\section*{Limitations}
+
+Our primary evaluation uses an LLM judge (GPT-4o). The self-consistency test (Pearson $r$=0.81) confirms ranking stability, but the per-pair correlation with human preference is low ($r$=0.08), meaning judge scores function as aggregate quality signals rather than per-instance predictors. While noise plausibly cancels at the cluster level (SEM $\approx$ 0.09 from $n$=80 profiling queries), we cannot rule out systematic correlations between judge noise and routing decisions. Our human evaluation (\S\ref{sec:rq6}) provides a complementary signal: three evaluators (human, Claude Opus 4.5, Gemini 2.5 Pro) with Fleiss' $\kappa$=0.28 all prefer DISHA, though LLM evaluators share RLHF training objectives with the judge, so their agreement may partly reflect shared biases rather than independent convergence.
+
+The 15-prompt pool is hand-designed and includes prompts (P05, P06) that a careful practitioner might already exclude. The +0.72 gain over Random-Any reflects this; practitioners with a strong default prompt should expect the smaller +0.07 gain over Uniform-Best. Our paraphrasing experiments confirm behavioral mismatch for P05 (Socratic) and P14 (Code-Only); whether the same pattern holds for all 15 prompts is untested. Testing with auto-generated pools (MIPROv2, OPRO; Appendix~\ref{app:autopool}) confirms the avoidance taxonomy generalizes beyond hand-designed prompts, though pool diversity strongly modulates routing gains.
+
+Context-dependent queries ($\sim$30\% of traffic) are filtered. A pilot test on 10 clusters (Appendix~\ref{app:multiturn}) provides preliminary evidence that DISHA degrades gracefully on multi-turn queries: quality drops by 0.22 pts but routing gain is actually \textit{larger} (+0.63 vs.\ +0.54), since multi-turn queries have lower baselines. Full multi-turn support is future work. The offline profiling phase requires 1,200 LLM calls per cluster (80 queries $\times$ 15 prompts); our ablation shows 300 calls suffice (20 queries). At current API pricing ($\sim$\$0.30/cluster with 20 queries on Llama-3.3-70B via Together AI, plus $\sim$\$0.05 for judging), profiling 50 clusters costs approximately \$18---amortized to negligible over a typical deployment serving thousands of queries per day. Of the 2,444 ShareGPT clusters, the 51 probed clusters cover $\sim$15\% by conversation count; the remaining 85\% falls to long-tail clusters where only majority avoidances apply (+0.27 gain rather than +0.72). Extending domain-specific propagation to these sparse regions requires further investigation.
+
+\section*{Ethical Considerations}
+
+DISHA routes queries to different system prompts, which could in principle be used to manipulate user experiences. We design all prompts to be helpful and non-deceptive. The ShareGPT data was publicly shared by users; we do not attempt to identify individuals. Our framework does not modify model weights or training data.
+
+\section*{Acknowledgments}
+
+[Omitted for anonymous review.]
+
+\bibliography{custom}
+
+\appendix
+
+\section{Framework Overview}
+\label{app:framework}
+
+Figure~\ref{fig:framework} illustrates the end-to-end DISHA pipeline. The offline phase (top) consists of four stages: concept extraction via spaCy dependency parsing with IDF filtering, Leiden clustering into topical groups, prompt probing to build the compatibility matrix $M[c,p]$, and avoidance set construction via thresholding. For unprobed clusters, Phase~3b propagates avoidance predictions via weighted neighbor voting on the concept-similarity graph. At inference (bottom), a new query's concepts are extracted ($\sim$10ms), matched to the nearest cluster via kNN lookup ($\sim$5ms), and the best prompt from the safe set is selected ($\sim$1ms), for a total overhead of $\sim$17ms with no additional LLM call.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_framework.pdf}
+  \caption{DISHA framework overview. \textbf{Top (offline):} Concept extraction and clustering produce topical groups; prompt probing builds the compatibility matrix $M[c,p]$; avoidance sets are computed by thresholding $M$; graph propagation extends avoidance predictions to unprobed clusters via neighbor voting (F1\,=\,0.80). \textbf{Bottom (online):} A query's concepts are extracted, matched to the nearest cluster, and the best safe prompt is selected in $\sim$17ms total. Color coding: green = profiling, coral = avoidance construction, purple = propagation, amber = online routing.}
+  \label{fig:framework}
+\end{figure*}
+
+\section{Prompt Templates}
+\label{app:prompts}
+
+The 15 system prompts span behavioral archetypes. For example, P05 (Socratic Guide): ``You are a Socratic tutor. Instead of giving direct answers, guide the user toward understanding by asking probing questions, offering hints, and helping them discover the solution themselves.'' P12 (Bullet Summarizer): ``You are a clear and structured assistant. Organize your responses using bullet points, numbered lists, and clear headings where appropriate.'' Full templates are provided in supplementary materials.
+
+\section{Cluster Topic Mapping}
+\label{app:clusters}
+
+Representative cluster topics from Figure~\ref{fig:heatmap}: C2=Python programming, C3=academic writing, C6=creative fiction, C8=data analysis, C9=web development, C12=business strategy, C14=cloud computing, C17=personal finance, C23=cooking recipes, C34=mental health, C37=legal questions, C46=language learning, C51=music theory, C55=game development, C58=electrical engineering. Topics are inferred from the highest-IDF concepts in each cluster.
+
+\section{Prompt Paraphrasing Variants}
+\label{app:paraphrase}
+
+Three paraphrased P05 variants used in RQ5 (\S\ref{sec:rq5}), all preserving question-asking behavior:
+\begin{itemize}
+\item \textbf{P05a} (5.81): ``Act as a questioning guide. Rather than stating answers directly, lead the user to figure things out on their own through thoughtful questions and subtle hints.''
+\item \textbf{P05b} (6.71): ``Your role is to facilitate learning through inquiry. Pose questions that help the user reason through the problem step by step. Avoid simply telling them the answer.''
+\item \textbf{P05c} (6.54): ``You help people learn by asking good questions instead of just giving them answers. Guide their thinking with probing questions and gentle hints.''
+\end{itemize}
+Two control prompts with direct-answer behavior:
+\begin{itemize}
+\item \textbf{Control-lite} (7.44): ``Start by asking one clarifying question if ambiguous, then provide a clear, complete, and direct answer.''
+\item \textbf{Control-direct} (7.70): ``Always give a clear, direct answer first. Then add a brief explanation of the underlying concept to help the user learn.''
+\end{itemize}
+Scores in parentheses are mean quality across 5 clusters, 20 queries each.
+
+\section{Compatibility Matrix}
+\label{app:compat}
+
+The full 51$\times$15 compatibility matrix, per-cluster avoidance sets, and all propagation results are included in supplementary materials. Mean quality per prompt ranges from 5.09 (P05) to 7.68 (P12). The supplementary code release includes all experiment scripts and analysis pipelines for reproducibility.
+
+\section{Routing Strategy Visualization}
+\label{app:routing}
+
+\begin{figure}[h]
+  \centering
+  \includegraphics[width=\columnwidth]{fig2_routing.pdf}
+  \caption{Routing strategy comparison with bootstrap 95\% CIs. DISHA-Best gains +0.72 over Random-Any (all CIs exclude zero). See Table~\ref{tab:routing} for full results including learned baselines.}
+  \label{fig:routing}
+\end{figure}
+
+\section{Judge Position Bias Test}
+\label{app:position}
+
+To test whether GPT-4o exhibits position bias (systematically favoring responses presented first or second), we re-score 88 responses with the query and response in reversed order. The mean bias is $-0.23$ points (normal $-$ reversed), below the 0.3-point threshold for concern. Correlation between normal-order and reversed-order scores is $r$=0.61, confirming that the judge evaluates content rather than position. This supports the validity of the compatibility matrix, which aggregates scores across many queries per cluster.
+
+\section{Propagation: SBERT Embedding Baseline}
+\label{app:sbert_prop}
+
+We compare concept-graph propagation against an SBERT embedding baseline, where cluster similarity is computed from all-MiniLM-L6-v2 embeddings of representative queries rather than IDF-weighted concept vectors. Results across all leave-$K$-out settings:
+
+\begin{center}
+\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Method} & $K$\textbf{=5} & \textbf{10} & \textbf{15} & \textbf{20} & \textbf{25} \\
+\midrule
+Concept-graph & .81 & .80 & .77 & .77 & .78 \\
+Majority-class & .79 & .78 & .77 & .78 & .78 \\
+SBERT-embed & .75 & .75 & .74 & .75 & .75 \\
+Random & .69 & .69 & .70 & .69 & .70 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The concept graph outperforms SBERT embeddings by +0.04--0.06 F1, suggesting that sparse, domain-specific concept features capture avoidance-relevant structure better than generic sentence embeddings. SBERT embeddings encode broad semantic similarity but miss the fine-grained topical distinctions (e.g., ``Python debugging'' vs.\ ``Python web deployment'') that determine whether P14 (Code-Only) should be avoided.
+
+\section{Avoidance Threshold Sensitivity}
+\label{app:threshold}
+
+Figure~\ref{fig:threshold} shows routing quality across three deployment tiers as a function of avoidance threshold $\tau$. DISHA-Best (blue) is invariant to $\tau$---prompt selection depends on the compatibility matrix, not the threshold. Random-Safe (orange) peaks at liberal thresholds ($\tau$=0.25) where more harmful prompts are filtered, then declines as the avoidance set shrinks. The orange shaded region shows the avoidance gain (Tier~1); the blue region shows the additional selection gain (Tier~2). Key practitioner insights: (1)~avoidance alone captures 59\% of the total gain on Llama but only 21\% on Gemini, where selection dominates; (2)~$\tau$=0.5 is a robust default across all three experiments; (3)~even at $\tau$=2.0 (very strict, $\sim$1 prompt avoided), DISHA-Best quality is unchanged.
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{fig_threshold_sweep.pdf}
+  \caption{Routing quality vs.\ avoidance threshold $\tau$ across all three experiments. Blue line: DISHA-Best (invariant to $\tau$). Orange line: Random-Safe (avoidance only). Black line: Random-Any baseline. Dashed: Oracle. Shaded regions show avoidance gain (orange) and selection gain (blue). Dashed vertical line marks recommended $\tau$=0.5.}
+  \label{fig:threshold}
+\end{figure*}
+
+Table~\ref{tab:threshold} shows the per-prompt avoidance frequency at each $\tau$ for ShareGPT (Llama). P05 is majority-avoided at every threshold (86--98\%); domain-specific prompts drop out at stricter settings.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}rrrrrr@{}}
+\toprule
+$\tau$ & \textbf{Avg} & \textbf{P05} & \textbf{P06} & \textbf{P14} & \textbf{P03} \\
+\midrule
+0.25 & 3.7 & 98\% & 96\% & 71\% & 88\% \\
+\textbf{0.50} & \textbf{3.2} & \textbf{98\%} & \textbf{90\%} & \textbf{71\%} & \textbf{51\%} \\
+0.75 & 2.8 & 98\% & 88\% & 65\% & 27\% \\
+1.00 & 2.4 & 98\% & 78\% & 51\% & 12\% \\
+1.50 & 1.6 & 94\% & 49\% & 16\% & 0\% \\
+2.00 & 1.0 & 86\% & 16\% & 2\% & 0\% \\
+\bottomrule
+\end{tabular}
+\caption{Per-prompt avoidance frequency across $\tau$ (51 ShareGPT clusters, relative-to-mean method). \textbf{Bold}: recommended default. Table~\ref{tab:taxonomy} uses a different threshold method (relative-to-best), producing slightly different percentages; both methods yield the same three-tier taxonomy.}
+\label{tab:threshold}
+\end{table}
+
+\section{Per-Cluster Benefit Analysis}
+\label{app:percluster}
+
+Of 44 evaluated clusters, DISHA-Best outperforms Uniform-Best on 16, ties on 23 (within $\pm$0.10), and loses on 5. Losses are small (max $-$0.15 pts), while wins can be substantial (up to +0.70 pts). The largest gains occur in clusters with domain-specific avoidances beyond P05/P06---e.g., cluster C1 (where DISHA avoids P14, gaining +0.70 over Uniform-Best). DISHA never causes catastrophic routing; the worst-case loss is 0.15 points, well within the judge's noise floor.
+
+\section{Auto-Generated Prompt Pool Comparison}
+\label{app:autopool}
+
+We test DISHA with prompt pools generated by MIPROv2 (DSPy's Bayesian instruction optimizer) and OPRO-style iterative LLM-as-optimizer, using 46 ShareGPT clusters and 50 queries each.
+
+\begin{table}[h]
+\centering
+\small
+\resizebox{\columnwidth}{!}{
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Metric} & \textbf{Hand} & \textbf{MIPROv2} & \textbf{OPRO} \\
+\midrule
+Clusters scored & 51 & 46 & 46 \\
+Quality range & 2.55 & 2.28 & 0.40 \\
+Queries $>$2pt swing & 93\% & 87\% & 24\% \\
+Majority-avoided & 2 & 3 & 1 \\
+Domain-specific & 2 & 1 & 7 \\
+DISHA vs Random & +0.72 & +0.91 & +0.15 \\
+DISHA vs Uniform & +0.07 & +0.03 & +0.09 \\
+\bottomrule
+\end{tabular}}
+\caption{DISHA with hand-designed vs.\ auto-generated prompt pools. The avoidance taxonomy emerges in all three. MIPROv2's eccentric prompts increase routing value; OPRO's homogeneous pool reduces mismatch but DISHA's per-cluster gain (+0.09 over Uniform) exceeds the hand-designed pool's (+0.07).}
+\label{tab:autopool}
+\end{table}
+
+MIPROv2 generates creative roleplay personas (e.g., ``avant-garde poet,'' ``steampunk inventor''), of which 3 are majority-avoided (100\%, 98\%, 80\%). These are functionally equivalent to P05/P06 in the hand-designed pool---behavioral archetypes that produce misaligned responses for informational queries. OPRO's score-driven iteration converges to variations of ``culturally sensitive, empathetic'' prompts with minimal behavioral diversity, yielding a nearly flat quality landscape. Notably, OPRO's best-scoring seed prompt (``Be concise and direct'') is itself majority-avoided (93\%), suggesting that even within optimized pools, specific behavioral choices can be domain-inappropriate.
+
+\section{Judge-Free Evaluation: Code Execution}
+\label{app:judgefree}
+
+To validate that routing gains reflect actual task performance rather than stylistic alignment with the LLM judge, we evaluate all 15 prompts on 15 coding tasks (factorial, palindrome, Fibonacci, etc.) via code execution pass@1. No LLM judge is involved---correctness is determined by automated test cases. This evaluation covers one domain (programming); it validates the avoidance mechanism but should not be taken as a full replication of the main +0.72 result across all 51 clusters. Table~\ref{tab:judgefree} shows per-prompt results.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{@{}llr@{}}
+\toprule
+\textbf{Prompt} & \textbf{Type} & \textbf{Pass@1} \\
+\midrule
+P03 Concise Expert & Safe & 80.0\% \\
+P01 Helpful Default & Safe & 73.3\% \\
+P02 Technical Debugger & Safe & 73.3\% \\
+P04 Detailed Explainer & Safe & 73.3\% \\
+P09 Practical Engineer & Safe & 73.3\% \\
+P11 Casual Friendly & Safe & 73.3\% \\
+P13 Chain of Thought & Safe & 73.3\% \\
+P14 Code-Only & Safe & 73.3\% \\
+P07 Formal Academic & Safe & 66.7\% \\
+P08 Step-by-Step & Safe & 66.7\% \\
+P10 Safety-Focused & Safe & 66.7\% \\
+P12 Bullet Summarizer & Safe & 66.7\% \\
+P15 Pros/Cons & Safe & 66.7\% \\
+\midrule
+P06 Creative Writer & \textbf{Avoid} & 60.0\% \\
+P05 Socratic Guide & \textbf{Avoid} & 26.7\% \\
+\midrule
+\multicolumn{2}{@{}l}{Random-Any} & 67.6\% \\
+\multicolumn{2}{@{}l}{Random-Safe (avoid P05, P06)} & 71.3\% \\
+\multicolumn{2}{@{}l}{DISHA-Best (P03)} & 80.0\% \\
+\midrule
+\multicolumn{2}{@{}l}{Avoidance gain} & +3.7\% \\
+\multicolumn{2}{@{}l}{Selection gain} & +8.7\% \\
+\multicolumn{2}{@{}l}{\textbf{Total routing gain}} & \textbf{+12.4\%} \\
+\bottomrule
+\end{tabular}
+\caption{Judge-free evaluation via code execution pass@1 (15 tasks, Llama-3.3-70B). The avoidance set \{P05, P06\} matches the LLM-judge avoidance set exactly. P05 (Socratic) passes only 27\% of tasks---it asks questions instead of writing code. DISHA routing improves pass@1 by +12.4\% over random.}
+\label{tab:judgefree}
+\end{table}
+
+The judge-free avoidance set \{P05, P06\} matches the LLM-judge avoidance set exactly. P12 (Bullet Summarizer), ranked first by the LLM judge, passes only 66.7\%---below P03 (80.0\%), consistent with the hypothesis that judge scores partly reward formatting. This confirms that avoidance decisions are validated by execution, while selection rankings may differ between judge and execution metrics.
+
+\section{Multi-Turn Graceful Degradation}
+\label{app:multiturn}
+
+We test whether DISHA degrades gracefully on multi-turn follow-up queries that were filtered in the main experiment. On 10 clusters (150 standalone + 150 multi-turn queries, 8 prompts each), using avoidance sets profiled on standalone queries and the same GPT-4o judge (scoring only the final turn without conversation context):
+
+\begin{center}
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Metric} & \textbf{Standalone} & \textbf{Multi-turn} & \textbf{$\Delta$} \\
+\midrule
+DISHA-Best & 8.35 & 8.13 & $-$0.22 \\
+Random-Safe & 8.06 & 7.83 & $-$0.23 \\
+Random-Any & 7.80 & 7.50 & $-$0.30 \\
+\midrule
+DISHA gain & +0.54 & \textbf{+0.63} & +0.09 \\
+Avoidance gain & +0.26 & +0.33 & +0.07 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Multi-turn queries have lower baseline quality (7.50 vs.\ 7.80), making avoidance more valuable. DISHA's routing gain is \textit{larger} on multi-turn (+0.63) than standalone (+0.54), despite a 0.22-point quality drop. Preliminary evidence suggests DISHA degrades gracefully on multi-turn queries: quality drops by 0.22 pts but routing gain is actually \textit{larger} (+0.63), since multi-turn queries have lower baselines where avoidance matters more. Full multi-turn support (incorporating conversation context into cluster matching) is future work.
+
+\end{document}

@@ -1,0 +1,31 @@
+# DISHA LMSYS Replication Configuration
+# LMSYS-Chat-1M dataset, Llama-3.3-70B, 50 clusters
+
+llm:
+  model: "meta-llama/Llama-3.3-70B-Instruct-Turbo"
+  base_url: "https://api.together.xyz/v1"
+  api_key_env: "TOGETHER_API_KEY"
+  judge_model: "gpt-4o"
+  judge_api_key_env: "OPENAI_API_KEY"
+  temperature: 0.7
+  max_tokens: 1024
+  max_concurrent: 20
+  requests_per_minute: 60
+  max_retries: 3
+
+data:
+  conversation_file: "data/lmsys_with_concepts.jsonl"
+
+pilot:
+  num_clusters: 50
+  queries_per_cluster: 50
+  min_cluster_size: 60
+
+mismatch:
+  avoidance_method: "relative_mean"
+  avoidance_threshold: 0.5
+  holdout_queries: 15
+  profile_queries: 35
+
+output:
+  dir: "outputs_lmsys"
